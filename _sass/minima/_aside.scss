@@ -1,0 +1,46 @@
+.aside {
+  background-color: $grey-color-light;
+  border: 1px solid darken($grey-color-light, 10%);
+  border-radius: 12px;
+  padding: 15px 20px;
+  margin: 20px 0;
+
+  .aside-title {
+    font-weight: 600;
+    margin-bottom: 10px;
+    color: $grey-color-dark;
+  }
+
+  p:last-child {
+    margin-bottom: 0;
+  }
+
+  li {
+    margin-bottom: 8px;
+  }
+}
+
+// Development-only: visual TODO markers
+// Remove or comment out before publishing
+.todo-marker {
+  background-color: #fff3cd;
+  border-left: 4px solid #ffc107;
+  padding: 10px 15px;
+  margin: 15px 0;
+  font-size: 0.9em;
+  color: #856404;
+
+  &::before {
+    content: "TODO: ";
+    font-weight: bold;
+  }
+}
+
+.opinion {
+  background-color: #e3f2fd;
+  border-left: 4px solid #2196f3;
+  padding: 10px 15px;
+  margin: 15px 0;
+  font-size: 0.95em;
+  color: #0d47a1;
+}

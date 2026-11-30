@@ -10,50 +10,51 @@ style: |
   }
 ---
 
-Consider this problem in a distributed system. You have two nodes $u_1$ and $u_2$. Each of them sends a message to two other nodes $v_1$ and $v_2$. Node $u_1$ sends message $m_1$, whereas $u_2$ sends $m_2$.  We assume the time for a message to traverse a link is unpredictable. We can have a situation where the receiver node $v_1$ receives $m_2$ then $m_1$, whereas $v_2$ receives $m_1$ then $m_2$. In other words, both $v_1$ and $v_2$ received the messages in different order. This happens even if the links used in the network are FIFO (that is, if a $u$ sent two message $m_1$ to $m_2$ to $v$, them $v$ receives it in the same order they were sent). 
+Consider this problem in a distributed system. You have two nodes $u_1$ and $u_2$. Each of them sends a message to two other nodes $v_1$ and $v_2$. Node $u_1$ sends message $m_1$, whereas $u_2$ sends $m_2$.  We assume the time for a message to traverse a link is unpredictable. We can have a situation where the receiver node $v_1$ receives $m_2$ then $m_1$, and $v_2$ receives $m_1$ then $m_2$. In other words, both $v_1$ and $v_2$ received the messages in different orders. This happens even if the links used in the network are FIFO (that is, if a $u$ sent two message $m_1$ to $m_2$ to $v$, then $v$ receives it in the same order they were sent). 
 
 
-<div class="todo-marker">(TODO): add figure here.</div>
+<figure markdown="1">
+  <img src="/assets/images/order_in_ds/message_reordering.png" alt="u1 and u2 messages arriving at v1 and v2 in different orders">
+  <figcaption>Figure 1: Two clients send concurrently; each receiver observes a different order.</figcaption>
+</figure>
+
 
 This behaviour causes problems in situations where receiving nodes are expected to behave similiarly. For example:
 
-- **State machine replication**: the nodes $v_1$ and $v_2$ are running the same state machine starting at an initial state $s_0$. Each message is an event that move the machine to a new state. If the order of the messages is not the same, the end state may not be the same. 
+- **State machine replication**: the nodes $v_1$ and $v_2$ are running the same state machine starting at an initial state. Each message is an event that move the machine to a new state. If the order of the messages is not the same, the end state may not be the same. 
     
-- **Event sourcing**: both nodes are running *different* state machines. However, if the order of the messages is not the same, the state of the whole system is inconsistent and wrong. As an example, in a trading system, the messages are order create and update events. Node $v_1$ may be a trading engine, whereas $v_2$ may be an analytics system. Or a more popular example, in an event sourcing system, $v_1$ may update the database and $v_2$ notifies the users. 
+- **Event sourcing**: both nodes are running *different* state machines. However, if the order of the messages is not the same, the state of the system as a whole is inconsistent and wrong. As an example, in a trading system, the messages are order create and update events. Node $v_1$ may be a trading engine, whereas $v_2$ may be an analytics system. Or a more popular example, in an event sourcing system, $v_1$ may update the inventory database while $v_2$ notifies the users. 
 
-Our aim therefore to guarantee that all nodes receives the messages in the same order, we call this a *total order*. Any order is accepted as long as it is the same for all nodes. This problem is called *total order broadcast*. 
+Our objective therefore to guarantee that all nodes receive the messages in the same order, we call this a *total order*. Any order is accepted as long as it is the same for all nodes. This problem is called *total order broadcasting*. 
 
-The problem is not trivial. Its solutions are covered under various topics in distributed systems theory. Sometimes, its solutions are spread in system design papers (under many sections and paragraphs sometimes), or hidden under smart engineering decisions or optimization techniques. My aim here is to survey *ideas* to solve this problem and then show how practical (and sometimes theoritical) systems use these ideas (or combination of these ideas) to solve it. 
+The problem is not trivial. Its solutions are covered under various topics in distributed systems theory. Sometimes, its solutions are spread multiple sections or paragraphs in system design papers, or hidden under some smart engineering decisions or optimization techniques. My aim here is to survey *ideas* to solve this problem and then show how practical (and sometimes theoritical) systems use these ideas (or combination of these ideas) to solve it.  
 
-The first and most popular solution is discussed next; the *sequencer*. It comes under many variants. I will focus on this blog post on what I call the *pass-through sequencer*. Other posts will discuss other sequencer variants, and other approaches to solve this problem. 
+The most popular approach to solve this this problem is to use a special node that acts as a *sequencer*. It comes in different forms. I will argue that pretty much all solutions to this problem are variants of this approach. This is a survey of ideas (instead of algorithms and systems). I will try my best to show how pratical systems combine such ideas in their design and solutions. 
+
+The first parts of this article assume the network is failure-free, which is as I will show is not uncommon. I will then progressivly add failures to the assumptions and show what kind of problems such failures introduce. This progressive introduction of failure will lead us to some more complex algorithms such as Paxos, Raft, and others. My aim is to logically derive every algorithm used in this paper. I hope I follow a different approach that help the reader the why's instead of the how's of the complex algorithms and systems that solve the total order broadcasting problem. Of course, I want to show how important and practical this problem (and that you actually can find it in surprising environemnts). 
+
 
 
 
 ## Definitions
-Let's start with some terminologies first. The nodes where the messages are created are called the *clients* (e.g., $u_1$ and $u_2$). The nodes that receives the messages are called the *replicas*. I may sometimes refer to the replicas as *nodes*, specifically when the clients can be understood as external entities. Note that nodes can have multiple roles as will be clear later in this post. 
+Let's start with some terminologies. The nodes where the messages are created are called the *clients* (e.g., $u_1$ and $u_2$). The nodes that receives the messages are called the *replicas*. I may sometimes refer to the replicas as *nodes*, specifically when the clients can be understood as external entities. Note that nodes can have multiple roles as will be clear later in this post. 
 
-The sequence of messages received at any single replica is called a *log* or a *journal*. Our objective is to ensure that all replicas have eventually the same log. 
+
 
 We assume that the network is *asynchronous*.  This means that the time it takes for a message to arrive from a sender to a receiver is unpredictable and unbounded. It may takes 1ms, 1 minute, or 100 years. We assume that a message may not arrive at all (i.e., the link failed to deliver the message). Unless otherwise mentioned, we assume that the links are FIFO. In practice, we assume the message delays are bounded. We consider a link failed to deliver a message if the delay is above a certain (perhaps variable) threshold. 
 
-Message delays can cause the messages to arrive late, hence the replica logs may be different, but eventually equivalent. Message delivery failures cause the replica logs to be different. 
+The sequence of messages received at any single replica is called a *log*. Our objective is to ensure that all replicas have eventually the equivalent logs. Message delays can cause the messages to arrive late, hence the replica logs may be different, but eventually equivalent. Message delivery failures cause the replica logs to be different. 
 
-I will focus on failure-free environment in the first parts of this blog series. 
-
-
-
-
-<div class="todo-marker">(Note: I don't like consistency definitions. In addition, we can start talking about these concepts when we star discussing Chain replication. It can be a side note.</div>
 
 
 ## The pass-through sequencer
-In the pass-through sequencer approach, there should be a new node that serves as a sequencer. The clients sends their messages to the sequencer. The sequencer broadcasts its messages to all replicas. The sequencer can decide the order it wishes for sending the messages. Generally, the sequencer sends the messages according to the order it receives them. This will guarantee that all replicas receive the messages in the same order decided by the sequencer provided that the sequencer outgoing links are FIFO (e.g., TCP). 
+In the pass-through sequencer approach, there should be a node that serves as a sequencer. The clients sends their messages to the sequencer. The sequencer broadcasts its messages to all replicas. The sequencer can decide the order it wishes for sending the messages. Generally, the sequencer sends the messages according to the order it receives them. This will guarantee that all replicas receive the messages in the same order decided by the sequencer provided that the sequencer outgoing links are FIFO (e.g., TCP). 
 
  
 
 <div class="todo-marker">(TODO) add figure.</div>
 
-This solution suffers from two main issues. The throughput of the system is restricted by the sequencer, and the sequencer is considered a single point of failure. Despite this, this approach is the most popular in practice.  For now, I am only interested on problems raised from message delays. Failures (which is an extremly important topic) will be discuss in another post. 
+This solution suffers from two main issues. The throughput of the system is restricted by the sequencer, and the sequencer is considered a single point of failure. Despite this, this approach is the most popular in practice.  For now, I am only interested in problems caused bt message delays. Failures (which is an extremly important topic) will be discuss in another post. 
 
 ## The underlying topology is the sequencer
 This sequencer gets its power from restricting (or more specifically delegating) the  writes to be originated from a single node (i.e., single writer). Some systems assume there is only one writer client (which is essentially a sequencer) [btrlog]. Other systems organize the underlying network topology such that there is only one writer. A **star** network is an example of such systems. These topologies are found usually of under the name **master-backup architectures**. In this architecute, one of the replicas serves as a master. The others serve as backups. The clients communicates only with the master. This topology is well used in the literature. 
@@ -171,51 +172,304 @@ The client knows that a certain range belong to a certain flash. Therefore, it k
 In both problems above, we must use a total-order broadcast for replication. Carfu solution is to organize the replicas as a chain. The writes go to the chain head as in chain replication. 
 </div>
 
-## Can physical time be a ticketmaster sequencer? 
-Assume the clients have access to a wall clock that is common to all. Instead of requesting a sequence id from the sequencer, the clients can use the wall clock time as the sequence id. The client with identifier $v$ broadcasts $m$ and $\mathsf{seq}(m) = (\f{clock}(m), v)$, where $\f{clock}(m)$ is the time of creating $m$. We append the node id $v$ to $\mathsf{seq}(m)$ to break the symmetry when two nodes creates two messages at the exact same time. The sequence id is monotincally increasing and can guarantee the same total order of messages at all replicas. Unfortunatley, this makes the *holes* problem more annoying. If a replica received $(m_x, \f{clock}(m_x), v)$, it cannot know without additional mechanisms or assumptions if there should be an earlier $(m_y, \f{clock}(m_y), u)$. Client $u$ may have sent a message with $\f{clock}(y) < \f{clock}(x)$ or may have not sent anything. Here are some minor modifications to make the wall clock works as a sequence id: 
+## Can time be a ticketmaster sequencer? 
 
-  1. The time is divided into numbered *epochs*. An epoch can be 10ms, 1sec, or whatever we decide. A node can compute its current epoch from the wall clock. 
-  2. A node must send to all replicas one message in each epoch. If it has nothing to send, it sends a null message. If it has more than one message, it combines them into one message. 
-  3. Each replica, upon receiving a message from each client, commits the messages after sorting them according to some globally agreed on sorting function. 
+Assume the clients have access to a wall clock that is common to all. Instead of requesting a sequence id from the sequencer, the clients can use the wall clock time as the sequence id. A client $v$ broadcasts $m$ and $\mathsf{seq}(m) = (\f{clock}(m), \id(v))$, where $\f{clock}(m)$ is the time of creating $m$. We append the node $\id(v)$ to $\mathsf{seq}(m)$ to break the symmetry when two nodes creates two messages at the exact same time. The sequence id is monotincally increasing and can guarantee a total order of messages at all replicas. Unfortunatley, this makes the *holes* problem more annoying. Here is why. Assume we are using the ticketmaster sequencer as given above. When a replica $u$ recieves a message $m$ with sequence id 42, $u$ knows for sure that there must be another $m'$ with sequence id 41. But this is not the case when using the wall clock as sequencer. If a replica $u$ received message $m$ with timestamp 10032, $u$ cannot know whether there is another message $m'$ on the way with timestamp 10031 or less. Therfore, should $u$ deliver $m$? We need to use additional mechanisms to solve this challenge. 
 
-This is called *epoch-based total-order broadcasting*. It is more practical than what it seems to be. We can find this algorithm used in []. 
+### Epoch-based Total-Order Broadcasting
+The first algorithm I want to discuss is based on organizing the exchange of messages in *epochs*, also called *cycles* sometimes. It goes as follow:  
+  1. A client buffer all its messages within an epoch, and brodcast them to all replicas at the end of the epoch. The client broadcast empty message if it has nothing to send. 
+  2. A replica buffers the messages; deliver the messages of a given epoch $i$ only if all epochs smaller or equal to $i$ are complete (i.e., the replica received this epoch messages from all clients). 
 
-<div class="todo-marker"> Find the paper that employs this solution </div>
+```python
+"""
+Algorithm: Epoch-based Total-Order Broadcasting at client 
+"""
+epoch = 0
+M = []
+
+upon broadcast(m):  # at client v
+  M.append(m)
+
+upon epoch is done event: # at client v 
+  
+  send BROADCAST(epoch, M) to all replicas
+  epoch = epoch + 1 
+  epoch_messages = []
+```
+{: data-words="upon"}
+
+```python
+"""
+Algorithm: Epoch-based Total-Order Broadcasting at replica 
+"""
+epoch_messages = dict()
+
+upon receive BROADCAST(epoch, M) from v:  # at replica 
+  epoch_messages[epoch].insert(v, M)
+  while True: 
+      e = min(epoch_messages)  # epoch messages list with minimum epoch
+      if not is_complete(e): 
+          break  
+      deliver epoch e messages 
+      delete epoch e from epoch_messages  
+```
+{: data-words="upon"}
+
+
+The challenge here is how to define an epoch. An easy method is to use a *controller* node (i.e., a node that announces the end of an epoch to all nodes).  The controller can use its own clock (e.g., an epoch lasts 10ms). This architecture exists in controlled environments; it is not that interesting for us here. 
+
+Another method is compute the epoch number from the nodes local clocks. There is no special nodes here. Each node can use a simple function such as the one below: 
+
+```python
+def get_epoch(ts): 
+  return ts // 100    // floor division.  
+```
+
+Using such simple method, we can limit the epoch time to 10ms, 1sec, etc .. . However, we can easily observe performance degradation if the clocks are out of sync. For example, assume that at this exact moment you are reading this text we have two clients $v_1$ with local clock 10032 and another $v_2$ with local clock 9242. Client $v_1$ is in epoch 100, while $v_2$ is in epoch 92. This means that for a replica to process epoch 100, it has to wait until $v_2$ reaches 100. All of $v_1$ messages are delayed just because $v_2$ clock is lagging. Unfortunatley, we will keep finding this problem anytime the clocks are not synchronized. We can use specialized hardware to keep the clocks synced. Or, we can use logical clocks (and keep syncrhonizing the clocks through a lot of message exchange as we will show next). 
+
+
+
+### Logical clock for ordering 
+
+The algorithms of this section use the idea of **Lamport logical clocks**. These clocks work as follow. Each node $v$ has a local counter that represent its logical clock, denoted `logical_clock(v)`. Each message sent should be stamped with the value of the sender logical clock. Upon reception of a message, the receiver update its logical clock using the following formual; `logical_clock(u) = max(logical_clock(u), msg.ts) + 1`. Every time a node sends a message, it increases its `logical_clock`. Two properties are satisfied using this mechanism: 
+  1. A local event $e_a$ at node $v$ (such as send or receive) that happened before another event $e_b$ indicates that the timestamp of $e_a$ is less than $e_b$. 
+  2. If $e_a$ is a send event for message $m$, and $e_b$ is a corresponding receive event, then timestamp of $e_a$ is less than $e_b$. 
+ 
+
+I will discuss two algorithms in this section. The first is due to Attiya and Welsh. I will call it **AW's algorithm**. This algorithm assumes FIFO channels. It also assumes that all nodes know each other. In our case, it will be executed by the replicas which will be communicating with each others. A client aiming to broadcast a message will contact any replica. The employs three ideas: 
+  1. The sequence id is taken from the local logical clock, just before broadcasting the the message. 
+  2. The replica delivers a message only if it sure that the logical clock of all other replicas is larger (and hence every future message will have higher sequence id). This requires that all replicas keep track of all other replicas last known clocks.  
+  3. The replicas continously update their local clocks by exchanging messages. 
+
+The trick is in updating the clocks. This is done using the TS_UPDATE message in the psuedocode below. 
+
+```python 
+"""
+AW's broadcasting algorithm
+"""
+upon broadcast(m):  # at  client v
+  send BREQ(m) to any replica 
+
+upon receive BREQ(m) from client v:   # at replica u 
+  ts = ts + 1     # ts is the logical clock of the local node. 
+  insert to pending {msg: m, ts: ts}   # pending is a queue ordered by (ts, id)
+  send PREPARE(m, ts) to all other replicas
+
+upon receive PREPARE(m, ts_i) from replica u_i: # at replica u 
+  replicas_timetamps[u_i] = ts_i
+  insert to pending {msg: m, ts: ts_i, id:u_i}
+
+  if ts_i >  ts:            
+      ts = ts_i                                 # Update local timestamp if needed
+      send TS_UPDATE(ts) to all other replicas  # announce this update to all other replicas.
+  
+  deliver_pending() 
+
+upon receive TS_UPDATE(ts_i) from replica u_i: 
+  replicas_timetamps[u_i] = ts_i      # always increasing
+  deliver_pending() 
+
+def deliver_pending(): 
+  while not pending.empty():
+      (m, ts_i, id_i) = pending.min()    
+      # deliver the smallest message in pending only if its timestamp is less than or equal to 
+      # to all other replicas timestamps. 
+      if all([(ts_i <= t ) for t in replicas_timetamps]):    
+        deliver m 
+        pending.pop() 
+```
+{: data-words="upon"}
+
+I will explain this algorithm using an example. Each replica assume that every other replica start at zero (because it does not know that the initial clock of those replicas). Assume $u_1$ clock (i.e., `ts`) is 100, while $u_2$ clock is 42. Replica $u_1$ initiates a broadcast, it has to update its clock (it becomes 101). Replica $u_1$ cannot deliver its own message yet. Node $u_2$ clock according to $u_1$ is 0 and hence less than 101. Replica $u_2$ may have initiated a broadcast at the same time. Therefore, we have two cases:
+
+- **Case 1**: if $u_2$ initiated the broadcast at the same time, then its message will have `ts_i = 43`. $u_1$ will receive this message, insert to the `pending` queue. Replica $u_1$ definitly cannot deliver its own message. The delivery of $u_2$ message will depend on other replicas clocks. 
+
+- **Case 2**: whether $u_2$ did or did not initiate a broadcast, it will eventually receive $u_1$ message with timestamp 101. $u_2$ will update its own clock (because $u_1$ ts is 101 at this point and hence larger than $u_2$ clock which is 42). Now $u_2$ update its clock and announce it to all other replicas using TS_UPDATE. Replica $u_1$ knows now that $u_2$ is not blocking it from delivering its own message. 
+
+AW's algorithm is not cheap at all. Broadcasting a single message takes $O(n)$ for the actual message, and $O(n^2)$ for TS_UPDATE messages. We can reduce the number of the TS_UPDATE messages using timers (e.g., broadcast TS_UPDATE at most once a second, etc...). This is similiar to the epoch-based broadcasting algorithm discussed above. 
+
+Welch and Attiya algorithm exchange more messages because the replicas keep broadcasting TS_UPDATE messages. That's $O(n^2)$ that can be optimized by broadcasting such announcing at the end of a time interval (similiar to epoch-based broadcasting). 
+
+
+**Skeen's algorithm** is another total order broadcasting algorithm. It use similiar ideas, but differ in two important points; 1) the client picks the sequence id, and 2) the replicas do not communicate with each others. It assumes that a replica know all the clients. 
+
+It runs in two phases. In the first phase, the client updates its clock by contacting each replica in sequence. The client new clock should be greater than all replicas clocks by this time. In the second phase, the client sends the message with its new clock. 
+
+The replica will only deliver if it sure that it will not receive any message with higher sequence id.  To achieve this in an efficient way, the replica keeps track of any message sent during phase 1. 
+
+
+```python
+"""
+Skeen's algorithm at client v
+"""
+upon broadcast(m):                     
+  data_m = m.data() 
+  id_m = m.id() 
+  ack_prepares[id_m] = []
+  send PHASE_1(id_m) to all replicas   
+
+upon receive ACK_PHASE_1(ts_m, id_m):   # at client v
+  ack_prepares[id_m].append(ts_m) 
+  if received ACK_PHASE_1 from all replicas: 
+      seq_m = max(ack_prepares[id_m])
+      send PHASE_2(id_m, data_m, seq_m) to all replicas  # start Phase 2
+      
+```
+{: data-words="upon"}
+```python
+"""
+Skeen's algorithm at replica u
+"""
+ts = 0    # initial clock 
+
+upon receive PHASE_1(v, id_m):         # at replica u
+  insert entry {ts: ts, id: id_m, data: None} to queue pending ordered by (ts, id) 
+  send ACK_PHASE_1(ts, id_m) to v 
+
+upon receive PHASE_2(id_m, data_m, seq_m): # at replica u
+  ts = max(ts, seq_m) + 1   # this is important
+  
+  # update buffered entry message data and sequence id, 
+  # Note that the new sequence or sequence id can only be larger or equal.
+  pending.erase(id=id_m)  
+  pending.insert({ts: seq_m, id: id_m, data: data_m})
+  
+  while not pending.empty(): 
+    e = pending.min(): 
+    if e.data == None:     
+        break           
+    deliver e.data 
+    pending.pop() 
+
+```
+{: data-words="upon"}
+
+
+Skeen's algorithm requires two phases each with $O(n)$ messages exchanged.  What makes it efficient like that (compared to AW's algorithm) is how the replicas buffer phase 1 messages. This idea prevents a node (whether client or replica) from exchanging messages to announce clock updates, and also prevents the node from keeping track of other nodes clocks. 
+
+The more I study this algorithm the more I appreciate how good it is. By the way, Skeen did not publish this algorithm in a seperate paper. The algorithm was first introduced in the ISIS project; a distributed system framework that was written in the 1980's. 
+
+<div class="aside" markdown="1">
+**Tempo: a combination of Skeen's and AW's algorithms?**
+
+Tempo is an interesting state machine replication algorithm. It is designed for failure-prone networks. 
+
+Fault-tolerant algorithms, as I will show later, are designed to tolerate a specific number of failures (usually, denoted $f$), and specfic types of failures (that is, not all failures are of the same type. A lying node is much more difficult to deal with than a node that fails from time to time, and that's much more harder to deal than a node that stops after crashing). Anyways, Tempo when there are no failures at all is quite interesting. It is similiar to Skeen's and AW's algorithm. It goes as follows (after minor modifications for the case of failure probability is zero). Note that I do not want to assume f=0 because the paper uses f>=1 in its correctenss proofs and I want to keep those unchanged. 
+
+There are $n$ replicas. A client that wants to broadcast its message $m$ reaches out to any replica, call it $v_1$ now. Then, $v_1$ runs two phases; propose and commit. In the propose phase, $v_1$ obtain a sequence id for this message. It does so by collecting the logical clocks of n/2+1 replicas in the network (including itself), and taking the maximum timestamp, denoted $t'$. The sequence id of $m$ is $(t', v_1)$.  Then, $v_1$ starts the next phase by sending a commit message with the actual message and its sequence id (and it sends $m$ to itself as well).  On the other side, a node receiving a commit message buffers and  does not deliver it yet because an earlier message may be on its way (using the authors words, we say that the timestamp of $m$ is not *stable* yet). In order to ensure that a message timestamp is stable, each replica $v$ periodically exchanges  local data structures, called *attached* and *detached*, with every other replica in messages called *promises*. These structures gives hints of the local clocks of each replica. The actual implemenation of these data structures is out of context of this paper. They are a bit complex and can be improved. Anyways, based on the promise message, a node can decide whether a message can be delivered or remain buffered in such a way that guarantees that all nodes agree on the same order of delivered messages. 
+
+Note how the propose phase is very similiar to Skeen's algorithm first phase. There is one important difference though. Replica $v_1$ reached out to only $n/2+1$ replicas instead of all replicas. We call this a *quorum*. Being a majority guarantees that $v_1$ shares at least one of its quorum replicas with another replica $v'$. If you form a subgraph where each node is connected to its quorum nodes, we will end up with a connected (directed) graph.  This would have been an improvement over Skeen's algorithm (that is, instead of sending $n$ messages in phase 1, we are sending here n/2+1 messages instead). The problem, however, is that the replicas must exhange the promise messages periodically to stabilize the committed messages timestamps. That's a periodic $O(n^2)$.
+
+Given this description of Tempo, a following question should be: can we improve the  number of messages in Skeen's algorithm in the worst case and without changing its assumptions? I think the answer is no. More about this question in another occasion. 
+</div>
+
+<div class="aside" markdown="1">
+**Ordering distributed transactions in Calvin**
+
+Calvin is a distributed transaction execution layer that runs on top of any database. Such database can be as simple as a key-value object storage. The database is partitioned into multiple partitions. A transaction will read or write multiple transactions at the same time in an atomic manner (either all operations pass or none). A challenge appears when we have concurrent transactions writing or reading the same data or partitions. 
+
+Calvin promotes itself as a determinstic database. It uses persistent logs of transactions that gives it as a result the benifits of state machine replication (e.g., replay after failure, etc ...).  Without wasting too much time in details, assume that each partition is controlled by one server. Thus, a transaction $T_1$ that touch two partitions $p_1$ and $p_2$ (or more) must be executed by multiple servers (call them $p_1$ and $p_2$ for simplicity). Another transaction $T_2$ that touches the same partitions must be observed in the same order (relative to $T_1$) by $p_1$ and $p_2$. 
+
+Calvin solution uses physical clocks with batching, and it goes as follows. Each partition server has two components; a sequencer and a scheduler. A client sends its transaction to any sequencer. The sequencer buffers the transactions for a period of time (say 10ms), and send a batch of transactions to all schedulers. Each batch is assigned an epoch number calculated from a clock (that is somehow synchronized among all sequencers). The schedulers receive a transaction batch in a given epoch from all sequencers, and order them by some certain determinstic order. In here, we assume that if a transaction $T$ is sent by a sequencer in a given epoch, it must be received by all schedulers.  This allows all schedulers to build a global order for all the transactions. Each partition executes the transactions in that global order. 
+</div>
+
+
 
 ## Locking and the ticketmaster sequencer 
-We can avoid holes from systems that use the ticketmaster sequencer using the following idea. What if the sequencer knows that a client is in the process of broadcasting its message to all replicas? If the sequencer is aware of such client, it refuses to gives a new sequence id to any other client. In other words, the ticketmaster works as an *arbiterer*. And yes, this is a *lock*. 
+Let's review the ticketmaster sequencer quickly. The client asks the sequencer for a sequence id that is monotically increasing. It uses that sequence id as a position to write in the log. 
+This can lead to a hole in the log. Client $v_1$ sequence id is 123, client $v_2$ sequence id is 124, but client $v_2$ arrives to a replica $u$ before $v_1$'s. Hence, the replica $u$ must handle this. I then showed how time (physical or logical) - if used naively - does not help with the holes problem, and then discussed some smart algorithms that can be used to solve this problem. 
 
-It is not trivial to implement a lock in a distributed environment mainly because of failures. But algorithms that implement distributed locks are quite fun and have nice ideas. Let's discuss some of these algorithms first. I will consider a failure-free system for now. 
+The holes problem can be eliminated if we use ticketmaster sequencer if the sequencer do not assign any sequence id until it is sure no one is writing. In the example above, client $v_1$ got sequence id 123. It intends to write in the replicas $u_1$ and $u_2$. Meanwhile, client $v_2$ asks the sequencer for a new id. The sequencer will reject this request until it ensures that $v_1$ completed its write operation. You probably guessed this already, it is a *lock*, a distributed lock. 
 
-### The sequencer as a centralized lock manager 
-The clients communicates with the sequencer using two functions: 
+Locks in distributed systems have this reputations that they are hard to implement. That's true and false in my opinion. True in distributed systems where failures are common. False (or kind of false), because we do see locks in distributed systems in controlled environments (e.g., your OS and processor). 
+
+<div class="aside" markdown="1">
+// side note. TODO
+There was a famous debate between Klepmann (author of Designing Data Intensive Systems) and Sanflippo (better known as antirez and creator of Redis). 
+</div>
+
+
+
+
+Here is  a scenario that shows how disitributed locks are hard to implement. In this section, we will assume an assymetric network (clients-replicas network).  
+	1. Client $v_1$ acquires the lock to write a message $m$ in replicas $u_1$ and $u_2$. 
+	2. Message $m$ arrives on time to $u_1$. 
+	3. Message $m$ is too slow to arrive to $u_2$. 
+	4. Client $v_2$ cannot acquire the lock (i.e., a new sequence id), because it is not yet released. 
+	
+What should we do in this situation? should we assume the message to $u_2$ is lost? if yes, what should we do with the $m$ that arrived to $u_1$? How long should we wait? and in top of that, how does the sequencer knows that the write to all replicas was successful? the more replicas we add, the more complex the scenario becomes. 
+
+This specific scenario is solved using a *two-phase commit* protocol. The sequencer is the coordinator. It is a special node in the system. It goes as follows:
+  1. The client sends its request to the coordinator in a PREPRARE message. 
+  2. The coordinator forwards the message to the replicas, and awaits acks for a specific time. 
+  3. A replica receiving PREPARE stores the message in its buffer, and reply with ack. 
+  4. If coordinator received ack from all clients within the specified time, it sends COMMIT message. Otherwise, it sends DISCARD. 
+  5. A replica reciving COMMIT will commit the corresponding message (i.e., received in PREPARE). The replica will discard the corresponding message if it received DISCARD. 
+
+That's just a glorified pass-thru sequencer with timeout (and possibility of failure). I want to avoid this. Specifically, I want to avoid having a designated node. 
+
+  1. *Leader election*: we elect one of the replicas as a coordinator. 
+		- I want to avoid this solution. It is using the "special" node I want to avoid. In addition to that, it creates new problem. How does the nodes handle changing leaders? That's a problem I will discuss in later sections (when starting to include failures). 
+
+  2. *Two phase locking* (run by the client): A client locks each replica. Once it has done for this for all, the client can work as a coordinator.
+
+Note: two-phase locking, two-phase commit, or both? it doesn't matter in this context. The real problem is handling clients competing over the same locks. Here are the two main scenarios: 
+
+  1. *Deadlock*: client $v_1$ acquire $u_1$, client $v_2$ acquire $u_2$. Client $v_1$ now wants to acquire $u_2$, while $v_2$ wants to acquire $u_1$. No progress. We get in deadlock. This is the naive 2PL. 
+  2. *Livelock*: client $v_1$ acquire $u_1$, client $v_2$ acquire $u_2$. Client $v_1$ now wants to acquire $u_2$ finds that it was locked by $v_2$. Client $v_1$ releases all locks. Client $v_2$ may do the same thing. Both clients start over using the same sequence of events. No progress, we get in a livelock. This S2PL (TODO: review). 
+	
+To solve deadlock, we created a livelock. How to solve Livelock? 
+	- *Ordered acquisition of locks*: it is assumed that the clients have the IDs of all replicas. A client must acquire the replicas in order. This is a solution we find very often in concurrent programming. 
+		- but if this is the case, then it is sufficient to acquire the first ranked replica. In the context of topics related to this blog post (i.e., atomic broadcasting, replication, etc ...), I hardly found this solution used. 
+	- *Randomized backoff*. A client must wait a random time before start over again. This is the most common solution in this context. 
+
+<div class="aside" markdown="1">
+side note: smarter startegies (that unfortunatly do not works as expected in distributed networks with failures). 
+</div>
+
+
+
+### Distributed Mutual Exclusion algorithms: 
+Let's consider the symmetric network model now. All nodes are replicas. A client wanting to write should contact any replica $u_1$. Replica $u_1$ should acquire the locks of all other replicas. This is a *distributed mutual exclusion* problem. One of the first solution of this problem is due to Lamport. It uses logical clocks in a way similiar to Skeen's and AW's algorithms. It precedes these algorithms. 
+
+The algorithm goes as follows: 
+
+1. Upon being requested to acquire a lock, a replica $u_i$ does the following: 
+	- ts = ts + 1   // update local logical clock. 
+	- send REQUEST(ts, u_i) to all replicas including itself.   // important note: including itself.
+
+2. Upon reception of REQUEST(ts_i, u_i) at replica u_j: 
+	- ts = max(ts, ts_i) + 1 	// update local logical clock. 
+	- insert (ts_i, u_i) to min priority queue *requests*. 
+	- send REPLY(ts, u_j) to all replicas. 
+
+3. Upon reception of REPLY(ts_j, u_j) at replica u_i: 
+	- ts = max(ts, ts_j) + 1 
+	- insert (ts_j, u_j) to min priority queue *requests*. 
+	
+A replica $u_i$ can acquire the lock if $(ts, u_i)$ is the minimum entry in *requests* and there is an entry $(_, u_j)$ from each other replica $u_j$. 
+A replica $u_i$ can release the lock by sending a RELEASE message. Each receiving replica will remove the minimum entry of $u_i$ in its requests queue. 
+
+
+It is guaranteed that at most one replica can have the lock at any time, assuming the channels are FIFO. Here is an example to show how it goes. Assume we have 4 nodes; $u_1, .., u_4$. Let's assume node $u_1$ sents a request $(42, u_1)$. It received back replies from $u_2$ and $u_3$. Both $u_2$ and $u_3$ were not requesting. They just sent back REPLY with a timestamp that must be larger than 42. $u_1$ cannot make a decision, it must wait for a message from $u_4$ in its requests queue. This can be either: 
+  1. A REPLY:  which means $u_4$ was not planning to acquire the lock, and hence the timestamp is larger than 42, which also means that $u_1$ will finally acquire the lock. 
+  2. A REQUEST: which means $u_4$ was on its way to request the lock. The timestamp can either be equal, larger, or smaller than 42. Depending on that timestamp; $u_4$ may acquire the lock or $u_1$. 
+		- in any case, $u_4$, according to this algorithm, will send a REPLY to $u_1$ request which will have a timestamp larger than 42. But that doesn't make much of a difference in this specific scenario. 
+
+
+That's a very nice algorithm. Lamport did not seems to spend too much time optimizing it. It was an example of an application of the logical clocks that Lamport defined (i.e., Lamport clocks). There is a nice optimization (that reduces the number of messages exchanged). It is due to Ricart-Agrawala and it goes as follow. First. A node/replica can be in 3 states; idle, critical section, acquire. A node requesting the lock sends a timestamped REQUEST message (as before). A replica $u_j$ receiving a REQUEST from $u_i$ will: 
+
+  1. if $u_j$ is in a critical section: buffer the REQUEST and don't reply. 
+  2. if $u_j$ is requesting the lock, but it started before $u_i$: buffer the REQUEST and don't reply. 
+	3. otherwise: reply with REPLY.
+	
+A replica receiving REPLY from all other replicas can finally acquire the lock. After it release the lock, it can finally send any pending REPLY messages. 
+
+
+
   
-  1. ``acquire()``, which optionally returns a sequence id (monotinically increasing as usual and prefertably represents the tail log index)
-  2. ``release()``, which informs the sequencer that the client successfully broadcasted its message. 
-
-There are two states for the sequencer: 1) *idle*, and 2) *locked*. The ``acquire`` moves the sequencer state from *idle* to *locked*. The sequencer ignores ``acquire`` requests if it in *locked* state. A ``release`` request (from the client that locked the sequencer) will move the sequencer from *locked* to *idle*. 
-
-Will we get holes in this algorithm? No, because we assumed failure-free client and replicas (i.e., the lock is release only after the broadcast is succesful). In fact, a replica will not receive a message with sequence id less than the maximum sequence id it already knows. 
-
-Despite its failure-free nature, we do see this lock mechanism in many areas in distributed systems (and computer science in general). The side notes below discusses such systems: 
-
-<div class="aside" markdown="1">
-### Virtual memory TLB cache shootdown 
-
-</div>
-
-<div class="aside" markdown="1">
-### Multiprocessors cache coherence protocols; MESI and its variants (the snooping variants)
-
-</div>
-
-<div class="aside" markdown="1">
-### Collision Sensing Ethernet 
-
-</div>
-
-### Distributed locks algorithms
-
+    
 
 ## Summary
 

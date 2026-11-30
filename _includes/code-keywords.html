@@ -1,0 +1,45 @@
+<script>
+(function () {
+  function bolden() {
+    document.querySelectorAll("[data-words]").forEach(function (block) {
+      var words = (block.getAttribute("data-words") || "").split(/[\s,]+/).filter(Boolean);
+      var code = block.querySelector("pre code");
+      if (!words.length || !code) return;
+
+      // Match whole words only, escaping any regex metacharacters in the words.
+      var re = new RegExp("\\b(?:" + words.map(function (w) {
+        return w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      }).join("|") + ")\\b", "g");
+
+      // Collect text nodes first: the walker would be confused by nodes we replace.
+      var walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+      var texts = [], n;
+      while ((n = walker.nextNode())) texts.push(n);
+
+      texts.forEach(function (node) {
+        var text = node.nodeValue;
+        re.lastIndex = 0;
+        if (!re.test(text)) return;
+
+        re.lastIndex = 0;
+        var frag = document.createDocumentFragment(), last = 0, m;
+        while ((m = re.exec(text)) !== null) {
+          frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+          var strong = document.createElement("strong");
+          strong.textContent = m[0];
+          frag.appendChild(strong);
+          last = m.index + m[0].length;
+        }
+        frag.appendChild(document.createTextNode(text.slice(last)));
+        node.parentNode.replaceChild(frag, node);
+      });
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bolden);
+  } else {
+    bolden();
+  }
+})();
+</script>

@@ -47,6 +47,13 @@ GitHub Pages will automatically build and deploy the site (takes ~1-2 min).
   style: |
     .post-content p { text-align: justify; }
   ```
+- **Bold keywords in code blocks:** Add a kramdown IAL line *directly after* the closing fence (no blank line in between). The listed words are wrapped in `<strong>` inside that block only; other code blocks are untouched:
+  ````
+  ```python
+  upon receive PREPARE(ts, m) from v:
+  ```
+  {: data-words="upon, deliver"}
+  ````
 - **TODOs while writing:**
   - Use `<!-- TODO: description -->` (invisible in output)
   - Or `<div class="todo-marker">description</div>` (visual yellow box)

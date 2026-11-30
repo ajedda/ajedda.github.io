@@ -4,4 +4,19 @@
 
 @import "minima";
 
+// Center figures and their captions.
+figure {
+  text-align: center;
+}
+
+figure > img {
+  margin-right: auto;
+  margin-left: auto;
+}
+
+figcaption {
+  margin-top: $spacing-unit / 4;
+  color: $grey-color;
+}
+
 

@@ -15,7 +15,7 @@ Consider this problem in a distributed system. You have two nodes $u_1$ and $u_2
 
 <figure markdown="1">
   <img src="/assets/images/order_in_ds/message_reordering.png" alt="u1 and u2 messages arriving at v1 and v2 in different orders">
-  <figcaption>Figure 1: Two clients send concurrently; each receiver observes a different order.</figcaption>
+  <figcaption>Two clients send concurrently; each receiver observes a different order.</figcaption>
 </figure>
 
 
@@ -26,6 +26,12 @@ This behaviour causes problems in situations where receiving nodes are expected 
 - **Event sourcing**: both nodes are running *different* state machines. However, if the order of the messages is not the same, the state of the system as a whole is inconsistent and wrong. As an example, in a trading system, the messages are order create and update events. Node $v_1$ may be a trading engine, whereas $v_2$ may be an analytics system. Or a more popular example, in an event sourcing system, $v_1$ may update the inventory database while $v_2$ notifies the users. 
 
 Our objective therefore to guarantee that all nodes receive the messages in the same order, we call this a *total order*. Any order is accepted as long as it is the same for all nodes. This problem is called *total order broadcasting*. 
+
+<figure markdown="1">
+  <img src="/assets/images/order_in_ds/tob_symmetric_nodes.png">
+  <figcaption>In this example, a node sends a message to itself. This allows it to play two different roles at the same time (client: initiating the broadcast), and replica (receiving and storing the messages). The network is *symmetric* here. This version of total order broadcast is more common in distributed algorithms courses. 
+</figcaption>
+</figure>
 
 The problem is not trivial. Its solutions are covered under various topics in distributed systems theory. Sometimes, its solutions are spread multiple sections or paragraphs in system design papers, or hidden under some smart engineering decisions or optimization techniques. My aim here is to survey *ideas* to solve this problem and then show how practical (and sometimes theoritical) systems use these ideas (or combination of these ideas) to solve it.  
 
@@ -51,8 +57,10 @@ The sequence of messages received at any single replica is called a *log*. Our o
 In the pass-through sequencer approach, there should be a node that serves as a sequencer. The clients sends their messages to the sequencer. The sequencer broadcasts its messages to all replicas. The sequencer can decide the order it wishes for sending the messages. Generally, the sequencer sends the messages according to the order it receives them. This will guarantee that all replicas receive the messages in the same order decided by the sequencer provided that the sequencer outgoing links are FIFO (e.g., TCP). 
 
  
-
-<div class="todo-marker">(TODO) add figure.</div>
+<figure markdown="1">
+  <img src="/assets/images/order_in_ds/pass_thru_sequencer.png" alt="The message of u1 and u2 are ordered by a sequencer">
+  <figcaption>The message of u1 and u2 are ordered by a sequencer.</figcaption>
+</figure>
 
 This solution suffers from two main issues. The throughput of the system is restricted by the sequencer, and the sequencer is considered a single point of failure. Despite this, this approach is the most popular in practice.  For now, I am only interested in problems caused bt message delays. Failures (which is an extremly important topic) will be discuss in another post. 
 
@@ -91,6 +99,17 @@ The reader client submits a read request to read the log tail. The system (throu
   
   1. *Case 1: route this request to the master node:* and hence gets back the last written message in both replication modes. 
   2. *Case 2: route this request to any follower node:* and hence get the last written message in the synchronous replication mode, but may end up with out-of-date messages in the asynchronous replication mode. 
+
+
+<figure markdown="1">
+  <img src="/assets/images/order_in_ds/master_backup_sync_replication.png" alt="Synchronous replication in the master-backup architecture">
+  <figcaption>Synchronous replication in the master-backup architecture.</figcaption>
+</figure>
+
+<figure markdown="1">
+  <img src="/assets/images/order_in_ds/master_backup_async_replication.png" alt="Asynchronous replication in the master-backup architecture">
+  <figcaption>Asynchronous replication in the master-backup architecture.</figcaption>
+</figure>
 
 We  call the system that follows case 1 as *strongly consistent*, and we call the system in case 2 as *weakly consistent*. Note that there is a penality for guranteeing strong consistency. 
 
@@ -140,14 +159,26 @@ These can be hypothetical problems. But in reality, some systems employ crazy op
 ## Seperating the data from the sequence identifier
 The sequencer can experience heavy load especially when the messages are large. To solve this, the data and the control messages are sent in different channels. There are two sequencer variants that follow this approach. In both variants, we assume that each message consist of data and a unique identifier. 
 
-In the first variant, the client broadcasts its message $\(m, \mathsf{id}(m)\)$ to all replicas, where $\mathsf{id}(m)$ is the message unique identifier. The client also sends $\mathsf{id}(m)$ to the sequencer, which assigns a sequence id $\mathsf{seq}(m)$ and broadcast it to the replicas. If all steps are succesful, the replicas receive $m$, $\mathsf{id}(m)$, and $\mathsf{seq}(m)$.  I will call this sequencer variant the *orderer sequencer*. In the second variant, which I will call the *ticketmaster sequencer*, the client asks the sequencer for a unique monitinacally increasing sequence numer for a message $m_1$, denoted $\mathsf{seq}(m_1)$. The client then broadcast $m_1$ and $\mathsf{seq}(m_1)$ to all replicas.  In both variants, a replica will commit (or, in distributed algorithms terms, *deliver*) the messages it receives based on the sequence ids. The unpredicatble message delays can complicate the implementation of this commit procedure. It becomes even more challenging when we start consider message transmission failures. Consider the following example in the ticketmaster sequencer. 
+In the first variant, the client broadcasts its message $\(m, \mathsf{id}(m)\)$ to all replicas, where $\mathsf{id}(m)$ is the message unique identifier. The client also sends $\mathsf{id}(m)$ to the sequencer, which assigns a sequence id $\mathsf{seq}(m)$ and broadcast it to the replicas. If all steps are succesful, the replicas receive $m$, $\mathsf{id}(m)$, and $\mathsf{seq}(m)$.  I will call this sequencer variant the *ID sequencer*. 
 
-The first client broadcasted $(m_1, \mathsf{seq}(m_1))$. The second client broadcasted $(m_2, \mathsf{seq}(m_2))$. A replica $r$ received $(m_2, \mathsf{seq}(m_2))$ but not $(m_1, \mathsf{seq}(m_1))$. This situation is called a *hole* in the log. What should replica $r$ do in this case? 1) it can wait until $(m_1, \mathsf{seq}(m_1))$ is received. But for how long? this can be blocking the application unncessarily. 2) it can wait $(m_1, \mathsf{seq}(m_1))$ is received *or* a certain time thershold or deadline passes. But what happen if it receives $(m_1, \f(m_1))$ after that threshold passes? Should you ignore the $m_1$ totally at that level? what if some other replica received both $m_1$ and $m_2$? then the two replicas logs won't be consistent. How would you know that such consistency happened? and if you were able to detect this situation, how would you handle this inconsistency? or perhaps, how would you prevent such inconsistency from happening? The solutions to these problems often depend on the system we are dealing with and its priorities. Such solutions can be special-purpose sometimes and I won't spend too much on them. 
+<figure markdown="1">
+  <img src="/assets/images/order_in_ds/id_sequencer.png" alt="ID sequencer">
+  <figcaption>The ID sequencer: the client sends the payload (m1 in this case) to the clients. Once acknowledged, it sends the id of the message to the sequencer. The sequencer order the received message identifiers, and forward to all replicas. </figcaption>
+</figure>
+
+In the second variant, which I will call the *ticketmaster sequencer*, the client asks the sequencer for a unique monitinacally increasing sequence numer for a message $m_1$, denoted $\mathsf{seq}(m_1)$. The client then broadcast $m_1$ and $\mathsf{seq}(m_1)$ to all replicas.  In both variants, a replica will commit (or, in distributed algorithms terms, *deliver*) the messages it receives based on the sequence ids. 
+
+<figure markdown="1">
+  <img src="/assets/images/order_in_ds/ticketmaster_sequencer.png" alt="Ticketmaster sequencer">
+  <figcaption>The Ticketmaster sequencer: the client request a sequence id for message m (denoted, seq(m)) from a sequencer.  Then, it broadcasts the (m, seq(m)) to all replicas.  </figcaption>
+</figure>
+
+The unpredicatble message delays can complicate the implementation of this commit procedure. It becomes even more challenging when we start consider message transmission failures. Consider the following example in the ticketmaster sequencer. The first client broadcasted $(m_1, \mathsf{seq}(m_1))$. The second client broadcasted $(m_2, \mathsf{seq}(m_2))$. A replica $r$ received $(m_2, \mathsf{seq}(m_2))$ but not $(m_1, \mathsf{seq}(m_1))$. This situation is called a *hole* in the log. What should replica $r$ do in this case? 1) it can wait until $(m_1, \mathsf{seq}(m_1))$ is received. But for how long? this can be blocking the application unncessarily. 2) it can wait $(m_1, \mathsf{seq}(m_1))$ is received *or* a certain time thershold or deadline passes. But what happen if it receives $(m_1, \f(m_1))$ after that threshold passes? Should you ignore the $m_1$ totally at that level? what if some other replica received both $m_1$ and $m_2$? then the two replicas logs won't be consistent. How would you know that such consistency happened? and if you were able to detect this situation, how would you handle this inconsistency? or perhaps, how would you prevent such inconsistency from happening? The solutions to these problems often depend on the system we are dealing with and its priorities. Such solutions can be special-purpose sometimes and I won't spend too much on them. 
 
 <div class="aside" markdown="1">
-**The reorderer sequencer in Google File System** 
+**The ID sequencer in Google File System** 
 
-Google has a distributed file system called GFS, or **Google File System** []. A file consists from a sequence of fixed size chunks.  A chunk is replicated in a number of storage servers (or chunk servers). There is a centralized meta server that manages the mapping between chunks and files, and the mapping between the chunks and chunk servers. The write path goes as follow. The writer requests from the meta server to write in a file starting from a certain offset. The meta server calculate from the offset which chunk will be written. The meta server returns the chunk servers responsible for that chunk, and it assigns one of the chunk servers as a leader. The client broadcasts the data to all chunk servers. Upon the receipt of acknoweldgment for all of them, the client sends a request to the leader. The leader will assign a sequence number and sends it all its followers (i.e., other chunk servers). The leader sends acknoweldgment to the client. All chunk servers commit once they receive the sequence number (note: the leader sends it to itself). The master works as a reorderer sequencer. 
+Google has a distributed file system called GFS, or **Google File System** []. A file consists from a sequence of fixed size chunks.  A chunk is replicated in a number of storage servers (or chunk servers). There is a centralized meta server that manages the mapping between chunks and files, and the mapping between the chunks and chunk servers. The write path goes as follow. The writer requests from the meta server to write in a file starting from a certain offset. The meta server calculate from the offset which chunk will be written. The meta server returns the chunk servers responsible for that chunk, and it assigns one of the chunk servers as a leader. The client broadcasts the data to all chunk servers. Upon the receipt of acknoweldgment for all of them, the client sends a request to the leader. The leader will assign a sequence number and sends it all its followers (i.e., other chunk servers). The leader sends acknoweldgment to the client. All chunk servers commit once they receive the sequence number (note: the leader sends it to itself). The master works as an ID sequencer. 
 
  There are two points I want to discuss here: 
 
@@ -156,6 +187,11 @@ Google has a distributed file system called GFS, or **Google File System** []. A
 
   - The leader chunk server commits its data message as soon as it creates the sequence number. It sends back an acknoweldgment to the client, and sends the sequence number to its followers. What happen if the sequence number never reach a followe because of a failure? Inconsistent replicas.  This is a design decision by GFS. It is not a problem. The leader can wait for the follower acknoweldgments before acknoweldging the client. This mechanism is called *synchronous master-backup replication* compared to the *asynchronous replication* employed by GFS. This is an important topic that I will have to talk more about it later when introducing failures, and specifically broadcasting with the existence of failures. 
 
+
+<figure markdown="1">
+  <img src="/assets/images/order_in_ds/gfs.png" alt="Google File Storage">
+  <figcaption>An illustration of a simple write-path for Google File Storage (GFS). (1) (2) show the communication between the client and meta server to get the set of replicas and their leader. At (3), the client broadcasts the message data by sending it to the closest server, which will forward it to the others. Then (5), the client requests from the leader to broadcasts the sequence ids. </figcaption>
+</figure>
 </div>
 
 <div class="aside" markdown="1">
@@ -348,7 +384,16 @@ upon receive PHASE_2(id_m, data_m, seq_m): # at replica u
 
 Skeen's algorithm requires two phases each with $O(n)$ messages exchanged.  What makes it efficient like that (compared to AW's algorithm) is how the replicas buffer phase 1 messages. This idea prevents a node (whether client or replica) from exchanging messages to announce clock updates, and also prevents the node from keeping track of other nodes clocks. 
 
-The more I study this algorithm the more I appreciate how good it is. By the way, Skeen did not publish this algorithm in a seperate paper. The algorithm was first introduced in the ISIS project; a distributed system framework that was written in the 1980's. 
+
+
+**Time sequencers in real applications**
+
+Despite the problems of time as sequencer (whether physical or logical), we see these algorithms used in important distributed systems.  Skeen's total order broadcasting algorithm, for example, was used in the ISIS project, which was a widely adopted distributed systems framework in 1980-1990's. Fun fact: Skeen did not publish his algorithm. It was a private communicate between him and the creators of ISIS.  
+
+Below I will discuss three related systems. Tempo, Calvin, and Aurora DSQL. I will only focus on the parts of these systems that are related to this curret topic, and I will try to simplify them as much as possible. 
+
+
+
 
 <div class="aside" markdown="1">
 **Tempo: a combination of Skeen's and AW's algorithms?**
@@ -367,14 +412,55 @@ Given this description of Tempo, a following question should be: can we improve 
 <div class="aside" markdown="1">
 **Ordering distributed transactions in Calvin**
 
-Calvin is a distributed transaction execution layer that runs on top of any database. Such database can be as simple as a key-value object storage. The database is partitioned into multiple partitions. A transaction will read or write multiple transactions at the same time in an atomic manner (either all operations pass or none). A challenge appears when we have concurrent transactions writing or reading the same data or partitions. 
+Calvin is a distributed transaction execution layer that runs on top of any database, which can be as simple as a key-value database. The database is partitioned into multiple partitions. A distributed transaction reads and/or writes multiple partitions at the same time in an atomic manner (that is, either all operations pass or none). 
 
-Calvin promotes itself as a determinstic database. It uses persistent logs of transactions that gives it as a result the benifits of state machine replication (e.g., replay after failure, etc ...).  Without wasting too much time in details, assume that each partition is controlled by one server. Thus, a transaction $T_1$ that touch two partitions $p_1$ and $p_2$ (or more) must be executed by multiple servers (call them $p_1$ and $p_2$ for simplicity). Another transaction $T_2$ that touches the same partitions must be observed in the same order (relative to $T_1$) by $p_1$ and $p_2$. 
 
-Calvin solution uses physical clocks with batching, and it goes as follows. Each partition server has two components; a sequencer and a scheduler. A client sends its transaction to any sequencer. The sequencer buffers the transactions for a period of time (say 10ms), and send a batch of transactions to all schedulers. Each batch is assigned an epoch number calculated from a clock (that is somehow synchronized among all sequencers). The schedulers receive a transaction batch in a given epoch from all sequencers, and order them by some certain determinstic order. In here, we assume that if a transaction $T$ is sent by a sequencer in a given epoch, it must be received by all schedulers.  This allows all schedulers to build a global order for all the transactions. Each partition executes the transactions in that global order. 
+
+Assume we have two transactions $T_1$ and $T_2$ that are run at the same time.  Each transaction touches three partitions; $P_1$, $P_2$, and $P_3$. Assume that each partition is served by a different server. If two partition servers run $T_1$ and $T_2$ in a different order, the results should not be correct. Therefore, the order of transactions execution in each partition should be the same.  
+
+
+Calvin uses physical clocks with batching to solve this challenge. The solution goes as follows. Each partition server has two components; a sequencer and a scheduler. A client sends its transaction to any sequencer. The sequencer buffers the transactions for a period of time (say 10ms), and send a batch of transactions to all schedulers. Each batch is assigned an epoch number calculated from a clock (that is somehow synchronized among all sequencers). The schedulers receive a transaction batch in a given epoch from all sequencers, and order them by some certain determinstic order. In here, we assume that if a transaction $T$ is sent by a sequencer in a given epoch, it must be received by all schedulers.  This allows all schedulers to build a global order for all the transactions. Each partition executes the transactions in that global order using transaction executors communicating with each others. 
+
+<figure markdown="1">
+  <img src="/assets/images/order_in_ds/calvin.png" alt="Calvin architecture">
+  <figcaption>Calvin transactions executions in three partitions P1, P2, and P3 (which can also be seen as replicas). The sequencers broadcast their messages in epochs (based on a local physical clock), and the scheduler order the messages of each epoch from each sequencer using a determinstic order common to all schedulers. The transactions are executed in that generated order. </figcaption>
+</figure>
+
+<div class="todo-marker" markdown="1">
+**Why distributed transactions executor in order?** Here is a simple distributed transaction. $T_1$ can be: ```p1.insert(m1), p2.insert(m1)```, whereas $T_2$ can be ```p1.insert(m2), p2.insert(m2)```. We would like `p1` and `p2` have the same order of messages `m1` and `m2`. 
+
+**TODO: a more complex scenario**
 </div>
 
+</div>
 
+<div class="aside" markdown="1">
+**Stongly consistent read from any relpica in Aurora DSQL**
+
+Very often when we want to speed up read latency in a replicated database, we go toward the path of reading from any replica. This usually leads to eventual consistency which is not always preferred. I will talk more about this issue later. But for now, I will describe how Aurora DSQL, a scalable SQL database designed by AWS, can achieve strongly consistent read from any replica. 
+
+<figure markdown="1">
+  <img src="/assets/images/order_in_ds/aurora_dsql_read_path.png" alt="Aurora DSQL read path">
+  <figcaption>The read and write are initiated by a query processor. The query processor can reach out to any replica to read an object. The trick is the use of a local highly synchronized physical clock</figcaption>
+</figure>
+
+
+Let's assume for now that Aurora DSQL is not partitioned. The records are stored in replicated storage nodes. The records are stored in multi-version, meaning the updates are appended to a per-object log instead of updated after each write. Each object version is timestamped with a physical clock timestamp. The read is initiated by a query processor. It requests from any replica $s_i$ the version of an object $a$ given timestamp $t_s$. The replica returns the version of that object with maximum timestamp less than $t_s$. But there is an obvious issue here. How does the storage node knows that the returned object is actually the latest with respect to $t_s$? There could be some update on the way. The solution to this question in the write path.
+
+<figure markdown="1">
+  <img src="/assets/images/order_in_ds/aurora_dsql_write_path_1.png" alt="Aurora DSQL unsharded write path">
+  <figcaption>write path in unsharded Aurora DSQL database</figcaption>
+</figure>
+
+The write path is quite simple too. The query processor will read all the data required to run its transaction or query locally. After the execution, it sends the results with a timestamp $t_q$ to a node called the *adjudicator*. This node will resolve any conflict that may arise from having another query processer sending its results at the same time. It then order the results of the query processors, and sends them with a timestamp $t_c$ in a persisent *journal*. The journal is a persistent log that stores the query processors results in order of the adjuducator $t_c$ and are later broadcast to all storage node replicas. Note the adjudicator is a sequencer, and the sequence id is the commit timestamp $t_c$. 
+
+The adjudicator, however, sends timestamped periodic *heartbeats*. This is how the storage nodes know if it is up to date. If a storage node receives a read request for timestamp $t$, it should either ensure there a record or a heartbeat  with timestamp $t' > t$. 
+
+**An important note**: Aurora DSQL notes that there could be problems caused by the drift in the local clocks (query processors and adjudicators clocks). If the drift is large, we may not get the strong consistency we are promised.
+
+*A final note*: Aurora DSQL does shard its storage nodes and its adjudicators. Each adjudicator ends up with one journal. The adjudicators, however, may need to communicate with each others in order to resolve conflicts in transactions that spans multiple adjudicator shards. The sequencing algorithm remains roughly the same. 
+
+</div>
 
 ## Locking and the ticketmaster sequencer 
 Let's review the ticketmaster sequencer quickly. The client asks the sequencer for a sequence id that is monotically increasing. It uses that sequence id as a position to write in the log. 

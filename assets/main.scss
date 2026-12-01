@@ -4,14 +4,32 @@
 
 @import "minima";
 
-// Center figures and their captions.
+// Center figures and number their captions automatically.
+.post-content {
+  counter-reset: figure;
+}
+
 figure {
   text-align: center;
 }
 
-figure > img {
+.post-content figure {
+  counter-increment: figure;
+}
+
+.post-content figcaption::before {
+  content: "Figure " counter(figure) ": ";
+  font-weight: 600;
+}
+
+figure img {
+  display: block;
   margin-right: auto;
   margin-left: auto;
+}
+
+figure p {
+  margin-bottom: 0;
 }
 
 figcaption {
